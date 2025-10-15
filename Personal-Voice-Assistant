@@ -1,0 +1,354 @@
+import json
+import os
+import datetime
+import smtplib
+import pyjokes
+import wikipedia
+import wolframalpha
+import pyautogui
+import psutil
+import pyperclip
+import requests
+import socket
+import struct
+import pyaudio
+from vosk import Model, KaldiRecognizer
+import pyttsx3
+import pvporcupine
+from ctypes import cast, POINTER
+from comtypes import CLSCTX_ALL
+from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+from word2number import w2n
+
+config = {
+  "assistant_name": "Yaara",
+  "vosk_model_path": "vosk-model-en-us-0.22",
+  "porcupine_access_key": "hWc0rjmqdkz8P+xXHgbgqi2RshyJUl0yeHolxyWPw3ms3tHuBJf7JQ==",
+  "api_keys": {
+    "openweather": "7e65022abdd1d7cc3cae25548d617ccb",
+    "wolframalpha": "6H9X74G7JQ"
+  },
+  "user_details": {
+    "profile_path": "C:\\Users\\YourUser",
+    "email_address": "youremail@gmail.com",
+    "email_password": "YOUR_GMAIL_APP_PASSWORD"
+  },
+  "paths": {
+    "vscode": r"C:\Users\YourUser\AppData\Local\Programs\Microsoft VS Code\Code.exe"
+  },
+  "contacts": {
+    "harry": "+919876543210",
+    "mom": "+919999988888"
+  }
+}
+
+try:
+    ASSISTANT_NAME = config.get("assistant_name", "Assistant")
+    USER_PROFILE_PATH = config["user_details"]["profile_path"]
+    YOUR_EMAIL = config["user_details"]["email_address"]
+    YOUR_PASSWORD = config["user_details"]["email_password"]
+    CONTACTS = config.get("contacts", {})
+    PORCUPINE_ACCESS_KEY = config["porcupine_access_key"]
+    OPENWEATHER_APP_ID = config["api_keys"]["openweather"]
+    WOLFRAMALPHA_APP_ID = config["api_keys"]["wolframalpha"]
+    VSCODE_PATH = config["paths"]["vscode"]
+    VOSK_MODEL_PATH = config["vosk_model_path"]
+
+    porcupine = pvporcupine.create(access_key=PORCUPINE_ACCESS_KEY, keywords=['jarvis', 'computer'])
+    model = Model(VOSK_MODEL_PATH)
+    recognizer = KaldiRecognizer(model, 16000)
+    engine = pyttsx3.init('sapi5')
+    voices = engine.getProperty('voices')
+    engine.setProperty('voice', voices[0].id)
+    if WOLFRAMALPHA_APP_ID:
+        wolfram_client = wolframalpha.Client(WOLFRAMALPHA_APP_ID)
+    else:
+        wolfram_client = None
+
+except Exception as e:
+    print(f"FATAL ERROR during setup: {e}")
+    exit()
+
+def speak(audio_text):
+    print(f"Assistant: {audio_text}")
+    engine.say(audio_text)
+    engine.runAndWait()
+
+def is_connected():
+    try:
+        socket.create_connection(("8.8.8.8", 53), timeout=3)
+        return True
+    except OSError:
+        return False
+
+def take_command():
+    mic = pyaudio.PyAudio()
+    stream = mic.open(format=pyaudio.paInt16, channels=1, rate=16000, input=True, frames_per_buffer=8192)
+    print("\nListening for command...")
+    stream.start_stream()
+    while True:
+        data = stream.read(4096, exception_on_overflow=False)
+        if recognizer.AcceptWaveform(data):
+            result = recognizer.Result()
+            text = json.loads(result)["text"]
+            if text:
+                print(f"You said: {text}")
+                stream.stop_stream()
+                stream.close()
+                mic.terminate()
+                return text.lower()
+
+def handle_greeting():
+    hour = datetime.datetime.now().hour
+    if 0 <= hour < 12:
+        speak("Good Morning!")
+    elif 12 <= hour < 18:
+        speak("Good Afternoon!")
+    else:
+        speak("Good Evening!")
+    speak(f"I am {ASSISTANT_NAME}. How can I assist you?")
+
+def send_email(to, content):
+    try:
+        server = smtplib.SMTP('smtp.gmail.com', 587)
+        server.ehlo()
+        server.starttls()
+        server.login(YOUR_EMAIL, YOUR_PASSWORD)
+        server.sendmail(YOUR_EMAIL, to, content)
+        server.close()
+        return True
+    except Exception as e:
+        print(f"Email Error: {e}")
+        return False
+
+def set_system_volume(level):
+    try:
+        devices = AudioUtilities.GetSpeakers()
+        interface = devices.Activate(IAudioEndpointVolume.iid, CLSCTX_ALL, None)
+        volume = cast(interface, POINTER(IAudioEndpointVolume))
+        scaled_level = -65.25 * (1 - (level / 100.0))
+        volume.SetMasterVolumeLevel(scaled_level, None)
+        speak(f"Volume set to {level} percent.")
+    except Exception as e:
+        print(f"Volume control error: {e}")
+        speak("Sorry, I couldn't change the volume.")
+
+def manage_todo_list(query):
+    if 'add' in query:
+        item = query.replace('add to my to do list', '').replace('add', '').strip()
+        with open('todo.txt', 'a') as f:
+            f.write(f"- {item}\n")
+        speak(f"Okay, I've added '{item}' to your to-do list.")
+    elif 'read' in query or 'what' in query:
+        try:
+            with open('todo.txt', 'r') as f:
+                items = f.read()
+                if items:
+                    speak("Here's what's on your to-do list:")
+                    speak(items)
+                else:
+                    speak("Your to-do list is empty.")
+        except FileNotFoundError:
+            speak("You don't have a to-do list yet.")
+
+def process_query(query):
+    if 'open code' in query:
+        try:
+            os.startfile(VSCODE_PATH)
+            speak("Opening Visual Studio Code.")
+        except Exception:
+            speak("Could not find VS Code. Please check the path in the configuration.")
+
+    elif 'screenshot' in query:
+        try:
+            screenshot_path = os.path.join(USER_PROFILE_PATH, "Pictures", f"screenshot_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+            pyautogui.screenshot(screenshot_path)
+            speak("Screenshot saved to your Pictures folder.")
+        except Exception:
+            speak("Failed to take screenshot.")
+
+    elif 'volume' in query:
+        level = None
+        try:
+            level = w2n.word_to_num(query)
+        except ValueError:
+            digits = ''.join(filter(str.isdigit, query))
+            if digits:
+                level = int(digits)
+        if level is not None:
+            if 0 <= level <= 100:
+                set_system_volume(level)
+            else:
+                speak("Please specify a volume level between 0 and 100.")
+        else:
+            speak("I didn't catch the volume level. Please say something like 'set volume to 50'.")
+
+    elif 'what is the time' in query or 'tell me the time' in query:
+        speak(f"Sir, the time is {datetime.datetime.now().strftime('%I:%M %p')}")
+    elif 'date' in query:
+        speak(f"Today is {datetime.datetime.now().strftime('%A, %d %B %Y')}")
+    elif 'joke' in query:
+        speak(pyjokes.get_joke())
+    elif 'to do list' in query:
+        manage_todo_list(query)
+    elif 'whatsapp' in query and 'message' in query:
+        if not is_connected():
+            speak("I can't do that without an internet connection.")
+            return
+        try:
+            import pywhatkit
+            speak("Who should I send the message to?")
+            contact_name = take_command()
+            if contact_name in CONTACTS:
+                receiver_number = CONTACTS[contact_name]
+                speak("What is the message?")
+                message = take_command()
+                pywhatkit.sendwhatmsg_instantly(receiver_number, message, 15, True, 4)
+                speak("Message ready to be sent.")
+            else:
+                speak(f"Sorry, I can't find {contact_name} in your contacts.")
+        except Exception as e:
+            print(f"WhatsApp Error: {e}")
+            speak("Error sending the message.")
+    elif 'send' in query and 'email' in query:
+        if not is_connected():
+            speak("I can't do that without an internet connection.")
+            return
+        try:
+            speak("Who is the recipient?")
+            recipient_email = take_command().replace(" ", "").replace("attherate", "@")
+            speak("What is the subject?")
+            subject = take_command()
+            speak("What should I say in the email?")
+            body = take_command()
+            full_content = f"Subject: {subject}\n\n{body}"
+            if send_email(recipient_email, full_content):
+                speak("Email sent successfully.")
+            else:
+                speak("Failed to send the email.")
+        except Exception as e:
+            print(e)
+            speak("I encountered an error while sending the email.")
+    elif 'play' in query:
+        if not is_connected():
+            speak("I can't do that without an internet connection.")
+            return
+        try:
+            import pywhatkit
+            song = query.replace('play', '').strip()
+            if song:
+                speak(f'Playing {song} on YouTube.')
+                pywhatkit.playonyt(song)
+            else:
+                speak("What song would you like me to play?")
+        except Exception as e:
+            print(f"YouTube Error: {e}")
+            speak("Error playing the song.")
+    elif 'weather' in query:
+        if not is_connected():
+            speak("I can't do that without an internet connection.")
+            return
+        city = "Hyderabad"
+        if "in" in query:
+            city = query.split("in")[-1].strip()
+        url = f"http://api.openweathermap.org/data/2.5/weather?q={city}&appid={OPENWEATHER_APP_ID}&units=metric"
+        try:
+            res = requests.get(url).json()
+            if res["cod"] != "404":
+                weather = res['weather'][0]['description']
+                temp = res['main']['temp']
+                feels_like = res['main']['feels_like']
+                speak(f"The weather in {city} is {weather}. Temperature {temp}°C, feels like {feels_like}°C.")
+            else:
+                speak("City not found.")
+        except Exception as e:
+            print(f"Weather API error: {e}")
+            speak("Couldn't retrieve weather info.")
+    elif any(word in query for word in ['who is', 'what is', 'calculate', 'compute', 'who was']):
+        if not is_connected():
+            speak("I can't do that without an internet connection.")
+            return
+        if not wolfram_client:
+            speak("WolframAlpha not configured.")
+            return
+        speak("Let me check...")
+        try:
+            res = wolfram_client.query(query)
+            answer = next(res.results).text
+            speak(f"According to my sources: {answer}")
+        except (StopIteration, Exception):
+            speak("I'm not sure. Let me check Wikipedia.")
+            try:
+                search_term = query.replace('who is', '').replace('what is', '').replace('who was', '').strip()
+                summary = wikipedia.summary(search_term, sentences=2)
+                speak(summary)
+            except Exception:
+                speak("Sorry, I couldn't find info.")
+    elif any(word in query for word in ['shutdown', 'restart', 'log off']):
+        action = "shutdown" if 'shutdown' in query else 'restart' if 'restart' in query else 'log off'
+        speak(f"Are you sure you want to {action}?")
+        confirmation = take_command()
+        if 'yes' in confirmation:
+            speak(f"Okay, {action}ing the computer.")
+            if action == 'shutdown': os.system("shutdown /s /t 5")
+            elif action == 'restart': os.system("shutdown /r /t 5")
+            else: os.system("shutdown /l")
+        else:
+            speak("Action cancelled.")
+    elif any(word in query for word in ['goodbye', 'exit', 'stop']):
+        speak("Goodbye! Have a great day.")
+        porcupine.delete()
+        exit()
+    else:
+        speak("I'm not sure how I can help with that.")
+
+def run_assistant():
+    while True:
+        pa = None
+        audio_stream = None
+        try:
+            pa = pyaudio.PyAudio()
+            audio_stream = pa.open(
+                rate=porcupine.sample_rate,
+                channels=1,
+                format=pyaudio.paInt16,
+                input=True,
+                frames_per_buffer=porcupine.frame_length
+            )
+            print(f"\nWake word engine started. Listening for 'Jarvis' or 'Computer'...")
+            while True:
+                pcm = audio_stream.read(porcupine.frame_length, exception_on_overflow=False)
+                pcm = struct.unpack_from("h" * porcupine.frame_length, pcm)
+                keyword_index = porcupine.process(pcm)
+                if keyword_index >= 0:
+                    print("Wake word detected!")
+                    break
+            if audio_stream is not None:
+                audio_stream.stop_stream()
+                audio_stream.close()
+            if pa is not None:
+                pa.terminate()
+            speak("Yes, Sir?")
+            command = take_command()
+            if command:
+                process_query(command)
+        except Exception as e:
+            print(f"An error occurred: {e}")
+            if audio_stream is not None:
+                audio_stream.stop_stream()
+                audio_stream.close()
+            if pa is not None:
+                pa.terminate()
+
+if __name__ == "__main__":
+    try:
+        handle_greeting()
+        run_assistant()
+    except KeyboardInterrupt:
+        print("\nAssistant stopped by user.")
+    except Exception as e:
+        print(f"A critical error occurred: {e}")
+    finally:
+        if 'porcupine' in locals():
+            porcupine.delete()
+        print("Assistant shut down.")
